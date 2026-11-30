@@ -1,4 +1,4 @@
-# EMReady v2.1.2
+# EMReady v2.2.0
 
 EMReady is a software suite for improvment and annotation of cryo-EM maps using deep learning.
 
@@ -111,13 +111,17 @@ http://huanglab.phys.hust.edu.cn/EMReady2
 ```
 
 ```bash
-model_weights/model_0p6.pt
-model_weights/model_1p0.pt
+model_weights/model_recycle_20261130.pt
 model_weights/model_ligand_v0.pt
 model_weights/model_main_chain_v0.pt
 ```
-</details>
 
+The `emready` main command uses the recycle model `model_recycle_20261130.pt`
+(1.0 Å grid, 4 recycle iterations by default) regardless of the input voxel size;
+the input map is resampled to 1.0 Å and the result is interpolated back to the
+original grid. The `emready.ligand` command uses `model_ligand_v0.pt` by default.
+The `emready.main_chain` command uses `model_main_chain_v0.pt` by default.
+</details>
 
 ## 🎯 Usage
 
@@ -144,6 +148,7 @@ out_map.mrc:  File name of the output EMReady-processed density map.
 -g GPU_ID:  ID(s) of GPU devices to use. e.g. '0' for GPU #0, and '2,3,6' for GPUs #2, #3, and #6. (default: '0')
 -s STRIDE:  The step of the sliding window for cutting the input map into overlapping boxes. Its value should be an integer within [6,64]. (default: 16)
 -b BATCH_SIZE:  Number of boxes input into EMReady in one batch. (default: 16)
+-rk RECYCLE_K:  Number of recycle iterations per box: the predicted density and the trunk feature are fed back into the network each round. (default: 4)
 -m/-mm MASK_MAP:  Input mask map in MRC2014 format. (default: None)
 -c/-mc MASK_MAP_CONTOUR:  Set the contour level of the mask. (default: 0.0)
 -p/-ms MASK_STRUCTURE:  Input structure mask files in PDB or CIF format. (default: None)
@@ -254,13 +259,25 @@ emready.main_chain -i input.mrc -o out_dir -g 0
 
 ## 🔥 Trouble shooting
 
-- **model weights:** If EMReady reports that no default model weight is found, please check that the downloaded files are placed at
-  `model_weights/model_0p6.pt` and `model_weights/model_1p0.pt`.
+- **model weights:** If EMReady reports that no default model weight is found, please check that the downloaded file is placed at
+  `model_weights/model_recycle_20261130.pt`.
   For the ligand command, also place `model_weights/model_ligand_v0.pt`.
   For the main_chain command, also place `model_weights/model_main_chain_v0.pt`.
 
 
 ## 🔄 Updates
+
+<details>
+   <summary>2026/11/30. Map/feature recycle model release (v2.2.0).</summary>
+
+The main `emready` command now runs the AF2-style map/feature recycle model
+(`model_weights/model_recycle_20261130.pt`, 1.0 Å grid). Each 64^3 box is
+processed for `--recycle_k` (default 4) iterations: the predicted density and
+the trunk feature of the previous round are fed back into the network. The
+input map is resampled to 1.0 Å and the output is interpolated back to the
+input grid size, so the previous 0.6 Å / 1.0 Å model pair is replaced by this
+single recycle model.
+</details>
 
 <details>
    <summary>2026/03/02. Compatibility update for torch and mamba.</summary>

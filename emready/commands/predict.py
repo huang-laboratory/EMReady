@@ -32,9 +32,9 @@ from emready.utils.structures import build_structure_mask, load_heavy_atom_coord
 
 BOX_SIZE = 64
 PERCENTILE = 99.999
+DEFAULT_RECYCLE_K = 4
 DEFAULT_MODEL_FILES = {
-    1.0: ("model_1p0.pt", "EMReady2_BiMCUNet_apix1p0.pt"),
-    0.6: ("model_0p6.pt", "EMReady2_BiMCUNet_apix0p6.pt"),
+    1.0: ("model_recycle_20261130.pt",),
 }
 
 
@@ -92,6 +92,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=argparse.SUPPRESS,
+    )
+    basic_group.add_argument(
+        "--recycle_k",
+        "-rk",
+        type=int,
+        default=DEFAULT_RECYCLE_K,
+        help=(
+            "Number of recycle iterations per 64^3 patch (map + trunk feature "
+            "are fed back each round). default=4."
+        ),
     )
     basic_group.add_argument(
         "--stride",
@@ -207,6 +217,8 @@ def normalize_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
         parser.error("--model_path/-bmp must be a single weight file, not a directory")
     if not (6 <= args.stride <= 64):
         parser.error("--stride/-bs must be in the range [6, 64]")
+    if args.recycle_k < 1:
+        parser.error("--recycle_k/-rk must be >= 1")
     if args.gaussian_sigma_scale <= 0:
         parser.error("--gaussian_sigma_scale must be positive")
     if args.mask_map is not None and args.mask_str is not None:
@@ -217,12 +229,9 @@ def normalize_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
 def choose_apix_and_weight(in_map: Path, model_path: Path | None) -> tuple[float, Path]:
     _, _, _, voxel_size, _ = parse_map(in_map, ignorestart=False)
     print(f"# Voxel size of the input map: {voxel_size}")
-    if voxel_size.min() >= 0.8:
-        print("# Using the EMReady2 BiMCUnet model of 1.0 Angstrom grid size")
-        apix = 1.0
-    else:
-        print("# Using the EMReady2 BiMCUnet model of 0.6 Angstrom grid size")
-        apix = 0.6
+    # The released recycle model works on a 1.0 Angstrom grid; the input is
+    # resampled to 1.0 A and the result is interpolated back to the input grid.
+    apix = 1.0
 
     if model_path is not None:
         if not model_path.is_file():
@@ -249,6 +258,7 @@ def load_model(weight_file: Path, device: torch.device) -> BiMCUnet:
         dim=32,
         out_nc=1,
         patch_size=4,
+        recycle=True,
     )
     state_dict = load_state_dict_file(weight_file, map_location="cpu")
     model.load_state_dict(state_dict)
@@ -354,6 +364,7 @@ def predict_volume(
     device: torch.device,
     blend_mode: str,
     gaussian_sigma_scale: float,
+    recycle_k: int = DEFAULT_RECYCLE_K,
 ):
     positive = map_volume[map_volume > 0]
     if positive.size == 0:
@@ -376,7 +387,15 @@ def predict_volume(
             if len(positions) == 0:
                 break
             x = torch.from_numpy(chunks).view(-1, 1, BOX_SIZE, BOX_SIZE, BOX_SIZE).to(device)
-            y_pred = model(x).view(-1, BOX_SIZE, BOX_SIZE, BOX_SIZE)
+            # AF2-style recycle: feed the previous density and trunk feature
+            # back for recycle_k rounds, starting from zero state.
+            prev_map = torch.zeros_like(x)
+            prev_feat = x.new_zeros(x.shape[0], model.dim, BOX_SIZE, BOX_SIZE, BOX_SIZE)
+            pred = x
+            for _ in range(recycle_k):
+                pred, feat = model(x, prev_map, prev_feat)
+                prev_map, prev_feat = pred, feat
+            y_pred = pred.view(-1, BOX_SIZE, BOX_SIZE, BOX_SIZE)
             y_pred = y_pred.cpu().numpy() * 90
             map_pred, denominator = map_batch_to_map(
                 map_pred,
@@ -438,6 +457,7 @@ def run(args: argparse.Namespace) -> None:
         device,
         args.blend_mode,
         args.gaussian_sigma_scale,
+        recycle_k=args.recycle_k,
     )
     restored, voxel_size, nxyzstart = restore_original_grid(
         map_pred,

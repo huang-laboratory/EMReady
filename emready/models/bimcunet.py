@@ -192,7 +192,8 @@ class BiMCBlock(nn.Module):
 class BiMCUnet(nn.Module):
 
     def __init__(
-        self, in_nc=1, config=[2, 2, 2, 2, 2, 2, 2], dim=32, out_nc=1, patch_size=4
+        self, in_nc=1, config=[2, 2, 2, 2, 2, 2, 2], dim=32, out_nc=1, patch_size=4,
+        recycle=False,
     ):
         """
         Args:
@@ -202,10 +203,15 @@ class BiMCUnet(nn.Module):
             dim (int): Base channel dimension.
             out_nc (int): Number of output channels.
             patch_size (int): Patch size used in each BiMCBlock.
+            recycle (bool): Add the AF2-style map/feature recycle inputs
+                (m_prev / feat_recycle, zero-initialized). Required for the
+                recycle checkpoints (model_recycle_*.pt); leave False for the
+                older non-recycle checkpoints so they keep loading strictly.
         """
         super(BiMCUnet, self).__init__()
         self.config = config
         self.dim = dim
+        self.recycle = bool(recycle)
         self.m_head = [nn.Conv3d(in_nc, dim, 3, 1, 1, bias=False)]
         self.m_down1 = [
             BiMCBlock(dim // 2, dim // 2, patch_size) for i in range(config[0])
@@ -229,6 +235,15 @@ class BiMCUnet(nn.Module):
             nn.ConvTranspose3d(2 * dim, dim, 2, 2, 0, bias=False),
         ] + [BiMCBlock(dim // 2, dim // 2, patch_size) for i in range(config[6])]
         self.m_tail = [nn.Conv3d(dim, out_nc, 3, 1, 1, bias=False)]
+        if self.recycle:
+            # Parallel to m_head. Zero at init, so a checkpoint without recycle
+            # history is unchanged until these layers see a previous cycle.
+            # m_prev reads the previous map; feat_recycle reads the previous
+            # full-resolution trunk feature.
+            self.m_prev = nn.Conv3d(in_nc, dim, kernel_size=3, stride=1, padding=1, bias=False)
+            self.feat_recycle = nn.Conv3d(dim, dim, kernel_size=1, bias=False)
+            nn.init.zeros_(self.m_prev.weight)
+            nn.init.zeros_(self.feat_recycle.weight)
         self.m_head = nn.Sequential(*self.m_head)
         self.m_down1 = nn.Sequential(*self.m_down1)
         self.m_down2 = nn.Sequential(*self.m_down2)
@@ -239,8 +254,13 @@ class BiMCUnet(nn.Module):
         self.m_up1 = nn.Sequential(*self.m_up1)
         self.m_tail = nn.Sequential(*self.m_tail)
 
-    def forward(self, x0):
+    def forward(self, x0, prev_map=None, prev_feat=None):
         x1 = self.m_head(x0)
+        if self.recycle:
+            if prev_map is not None:
+                x1 = x1 + self.m_prev(prev_map)
+            if prev_feat is not None:
+                x1 = x1 + self.feat_recycle(prev_feat)
         x2 = self.m_down1(x1)
         x3 = self.m_down2(x2)
         x4 = self.m_down3(x3)
@@ -248,5 +268,8 @@ class BiMCUnet(nn.Module):
         x = self.m_up3(x + x4)
         x = self.m_up2(x + x3)
         x = self.m_up1(x + x2)
-        x = self.m_tail(x + x1)
-        return x
+        feat = x + x1
+        out = self.m_tail(feat)
+        if self.recycle:
+            return out, feat
+        return out
